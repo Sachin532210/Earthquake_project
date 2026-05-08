@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EarthGuard — Live Earthquake Detection</title>
+<script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;900&display=swap" rel="stylesheet">
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  :root{
+    --bg:#0a0e1a;--card:#111827;--border:#1f2937;
+    --quiet:#22c55e;--human:#3b82f6;--seismic:#ef4444;
+    --text:#f9fafb;--muted:#6b7280;--accent:#6366f1;
+  }
+  body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);min-height:100vh;overflow-x:hidden}
+
+  /* Header */
+  header{display:flex;align-items:center;justify-content:space-between;padding:1rem 2rem;background:var(--card);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:100}
+  .logo{display:flex;align-items:center;gap:.75rem}
+  .logo-icon{width:40px;height:40px;background:linear-gradient(135deg,#6366f1,#ef4444);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:1.2rem}
+  .logo h1{font-size:1.25rem;font-weight:700}
+  .logo span{font-size:.75rem;color:var(--muted)}
+  .status-bar{display:flex;align-items:center;gap:1.5rem}
+  .status-dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+  .status-dot.live{background:var(--quiet);animation:pulse-dot 1.5s infinite}
+  @keyframes pulse-dot{0%,100%{opacity:1;box-shadow:0 0 0 0 rgba(34,197,94,.4)}50%{opacity:.8;box-shadow:0 0 0 6px rgba(34,197,94,0)}}
+  .pkt-count{font-size:.8rem;color:var(--muted)}
+
+  /* Layout */
+  .main{display:grid;grid-template-columns:1fr 340px;grid-template-rows:auto auto;gap:1.25rem;padding:1.25rem;max-width:1600px;margin:0 auto}
+
+  /* Card */
+  .card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:1.25rem}
+  .card-title{font-size:.75rem;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;margin-bottom:1rem}
+
+  /* Prediction Card */
+  .pred-card{grid-column:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:2rem;min-height:200px;border-radius:16px;transition:all .5s ease;position:relative;overflow:hidden}
+  .pred-card::before{content:'';position:absolute;inset:0;background:radial-gradient(ellipse at center,var(--pred-color,#6366f1)15 0%,transparent 70%);opacity:.08;transition:all .5s}
+  .pred-label{font-size:3.5rem;font-weight:900;letter-spacing:-.02em;text-transform:uppercase;transition:color .4s}
+  .pred-sub{font-size:.9rem;color:var(--muted);margin-top:.5rem}
+  .pred-card.seismic{border-color:var(--seismic);animation:shake .15s infinite}
+  .pred-card.quiet{border-color:var(--quiet)}
+  .pred-card.human{border-color:var(--human)}
+  @keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-3px)}75%{transform:translateX(3px)}}
+
+  /* Probability Bars */
+  .prob-list{display:flex;flex-direction:column;gap:.75rem}
+  .prob-item label{display:flex;justify-content:space-between;font-size:.8rem;margin-bottom:.3rem}
+  .prob-bar-bg{background:#1f2937;border-radius:99px;height:8px;overflow:hidden}
+  .prob-bar{height:100%;border-radius:99px;transition:width .4s ease}
+  .prob-bar.quiet{background:var(--quiet)}
+  .prob-bar.human{background:var(--human)}
+  .prob-bar.seismic{background:var(--seismic)}
+
+  /* CSI Chart */
+  .chart-wrap{position:relative;height:220px}
+
+  /* Alert Banner */
+  #alert-banner{display:none;position:fixed;top:70px;left:50%;transform:translateX(-50%);z-index:999;background:var(--seismic);color:#fff;padding:.75rem 2rem;border-radius:12px;font-weight:700;font-size:1rem;animation:slide-down .3s ease;box-shadow:0 8px 32px rgba(239,68,68,.5)}
+  @keyframes slide-down{from{top:50px;opacity:0}to{top:70px;opacity:1}}
+
+  /* SMS Panel */
+  .sms-panel{display:flex;flex-direction:column;gap:.75rem}
+  .input-group label{font-size:.75rem;color:var(--muted);display:block;margin-bottom:.3rem}
+  .input-group input{width:100%;background:#1f2937;border:1px solid var(--border);border-radius:8px;padding:.6rem .9rem;color:var(--text);font-size:.85rem;font-family:'Inter',sans-serif;outline:none;transition:border .2s}
+  .input-group input:focus{border-color:var(--accent)}
+  .toggle-row{display:flex;align-items:center;justify-content:space-between}
+  .toggle{position:relative;width:44px;height:24px}
+  .toggle input{opacity:0;width:0;height:0}
+  .slider{position:absolute;inset:0;background:#374151;border-radius:24px;cursor:pointer;transition:.3s}
+  .slider:before{content:'';position:absolute;width:18px;height:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.3s}
+  input:checked+.slider{background:var(--accent)}
+  input:checked+.slider:before{transform:translateX(20px)}
+
+  /* Buttons */
+  .btn{padding:.6rem 1.2rem;border-radius:8px;border:none;font-family:'Inter',sans-serif;font-size:.85rem;font-weight:600;cursor:pointer;transition:all .2s}
+  .btn-primary{background:var(--accent);color:#fff}
+  .btn-primary:hover{background:#4f46e5;transform:translateY(-1px)}
+  .btn-danger{background:transparent;color:var(--seismic);border:1px solid var(--seismic)}
+  .btn-danger:hover{background:rgba(239,68,68,.1)}
+  .btn-sm{padding:.4rem .8rem;font-size:.75rem}
+  .btn-row{display:flex;gap:.5rem;flex-wrap:wrap}
+
+  /* Alert History */
+  .alert-list{display:flex;flex-direction:column;gap:.5rem;max-height:220px;overflow-y:auto}
+  .alert-item{display:flex;align-items:center;gap:.75rem;background:#1a0a0a;border:1px solid rgba(239,68,68,.3);border-radius:8px;padding:.6rem .9rem;font-size:.8rem;animation:fade-in .3s ease}
+  @keyframes fade-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}
+  .alert-time{color:var(--muted);font-size:.7rem;white-space:nowrap}
+  .empty-state{color:var(--muted);font-size:.8rem;text-align:center;padding:1.5rem}
+
+  /* Sidebar layout */
+  .sidebar{grid-column:2;grid-row:1/3;display:flex;flex-direction:column;gap:1.25rem}
+
+  /* Bottom row */
+  .bottom-row{grid-column:1;display:grid;grid-template-columns:1fr 1fr;gap:1.25rem}
+
+  @media(max-width:900px){.main{grid-template-columns:1fr}.sidebar{grid-column:1;grid-row:auto}.bottom-row{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+
+<!-- Alert Banner -->
+<div id="alert-banner">🚨 SEISMIC ACTIVITY DETECTED!</div>
+
+<!-- Header -->
+<header>
+  <div class="logo">
+    <div class="logo-icon">🌍</div>
+    <div>
+      <h1>EarthGuard</h1>
+      <span>Live Earthquake Detection System</span>
+    </div>
+  </div>
+  <div class="status-bar">
+    <div style="display:flex;align-items:center;gap:.5rem">
+      <div class="status-dot" id="live-dot"></div>
+      <span id="live-label" style="font-size:.8rem;color:var(--muted)">Waiting for signal...</span>
+    </div>
+    <div class="pkt-count">Packets: <span id="pkt-count">0</span></div>
+  </div>
+</header>
+
+<!-- Main Grid -->
+<div class="main">
+
+  <!-- Prediction Card -->
+  <div class="card pred-card quiet" id="pred-card">
+    <div style="font-size:2rem;margin-bottom:.5rem" id="pred-icon">🔇</div>
+    <div class="pred-label" id="pred-label" style="color:var(--quiet)">QUIET</div>
+    <div class="pred-sub" id="pred-time">Waiting for data...</div>
+  </div>
+
+  <!-- CSI Live Chart -->
+  <div class="card" style="grid-column:1">
+    <div class="card-title">Live CSI Signal — Subcarrier Amplitudes</div>
+    <div class="chart-wrap"><canvas id="csiChart"></canvas></div>
+  </div>
+
+  <!-- Sidebar -->
+  <div class="sidebar">
+
+    <!-- Probability -->
+    <div class="card">
+      <div class="card-title">Detection Confidence</div>
+      <div class="prob-list">
+        <div class="prob-item">
+          <label><span>🔇 Quiet</span><span id="prob-quiet-val">0%</span></label>
+          <div class="prob-bar-bg"><div class="prob-bar quiet" id="prob-quiet" style="width:0%"></div></div>
+        </div>
+        <div class="prob-item">
+          <label><span>🚶 Human</span><span id="prob-human-val">0%</span></label>
+          <div class="prob-bar-bg"><div class="prob-bar human" id="prob-human" style="width:0%"></div></div>
+        </div>
+        <div class="prob-item">
+          <label><span>🌊 Seismic</span><span id="prob-seismic-val">0%</span></label>
+          <div class="prob-bar-bg"><div class="prob-bar seismic" id="prob-seismic" style="width:0%"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SMS Config -->
+    <div class="card">
+      <div class="card-title">📱 SMS Alert Configuration</div>
+      <div class="sms-panel">
+        <div class="toggle-row">
+          <span style="font-size:.85rem">SMS Alerts</span>
+          <label class="toggle"><input type="checkbox" id="sms-toggle" checked onchange="toggleSms()"><span class="slider"></span></label>
+        </div>
+        <div class="input-group">
+          <label>Phone Number (with country code)</label>
+          <input type="text" id="sms-number" placeholder="+91XXXXXXXXXX">
+        </div>
+        <div class="input-group">
+          <label>Twilio Account SID</label>
+          <input type="text" id="twilio-sid" placeholder="ACxxxxxxxxxxxxxxxx">
+        </div>
+        <div class="input-group">
+          <label>Twilio Auth Token</label>
+          <input type="password" id="twilio-token" placeholder="Auth Token">
+        </div>
+        <div class="input-group">
+          <label>Twilio From Number</label>
+          <input type="text" id="twilio-from" placeholder="+1XXXXXXXXXX">
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-primary" onclick="saveConfig()">Save Config</button>
+          <button class="btn btn-danger btn-sm" onclick="testSms()">Test SMS</button>
+        </div>
+        <div id="sms-status" style="font-size:.75rem;color:var(--muted);min-height:1em"></div>
+      </div>
+    </div>
+
+    <!-- Alert History -->
+    <div class="card" style="flex:1">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem">
+        <div class="card-title" style="margin:0">🚨 Alert History</div>
+        <button class="btn btn-sm" onclick="clearHistory()" style="background:#1f2937;color:var(--muted)">Clear</button>
+      </div>
+      <div class="alert-list" id="alert-list">
+        <div class="empty-state">No alerts yet. System is monitoring...</div>
+      </div>
+    </div>
+
+  </div><!-- /sidebar -->
+</div><!-- /main -->
+
+<script>
+const socket = io();
+const ICONS = {quiet:'🔇', human:'🚶', seismic:'🌊'};
+const COLORS = {quiet:'#22c55e', human:'#3b82f6', seismic:'#ef4444'};
+
+// ── CSI Chart ────────────────────────────────────────────────────────────────
+const ctx = document.getElementById('csiChart').getContext('2d');
+const MAX_POINTS = 64;
+const chartData = {
+  labels: Array.from({length:MAX_POINTS},(_,i)=>i),
+  datasets:[{
+    label:'|CSI| Amplitude',
+    data: new Array(MAX_POINTS).fill(0),
+    borderColor:'#6366f1',
+    backgroundColor:'rgba(99,102,241,.1)',
+    borderWidth:1.5,
+    fill:true,
+    tension:.3,
+    pointRadius:0,
+  }]
+};
+const chart = new Chart(ctx, {
+  type:'line',
+  data:chartData,
+  options:{
+    animation:false,
+    responsive:true,
+    maintainAspectRatio:false,
+    plugins:{legend:{display:false}},
+    scales:{
+      x:{display:false},
+      y:{
+        grid:{color:'rgba(255,255,255,.04)'},
+        ticks:{color:'#6b7280',font:{size:10}},
+        beginAtZero:true,
+      }
+    }
+  }
+});
+
+// ── Socket Events ─────────────────────────────────────────────────────────────
+socket.on('connect', ()=>{
+  document.getElementById('live-dot').classList.add('live');
+  document.getElementById('live-label').textContent = 'Connected';
+});
+socket.on('disconnect', ()=>{
+  document.getElementById('live-dot').classList.remove('live');
+  document.getElementById('live-label').textContent = 'Disconnected';
+});
+
+socket.on('csi_data', d=>{
+  // Update chart
+  chart.data.datasets[0].data = d.amplitude;
+  chart.update('none');
+  // Update packet count
+  document.getElementById('pkt-count').textContent = d.packet_count.toLocaleString();
+  document.getElementById('live-label').textContent =
+    `Receiving (buffer: ${d.buffer_size}/1000)`;
+});
+
+socket.on('prediction', d=>{
+  const lbl = d.label;
+  // Update prediction card
+  const card = document.getElementById('pred-card');
+  card.className = `card pred-card ${lbl}`;
+  document.getElementById('pred-icon').textContent = ICONS[lbl];
+  const labelEl = document.getElementById('pred-label');
+  labelEl.textContent = lbl.toUpperCase();
+  labelEl.style.color = COLORS[lbl];
+  document.getElementById('pred-time').textContent = `Last updated: ${d.timestamp}`;
+
+  // Update probability bars
+  const names = ['quiet','human','seismic'];
+  names.forEach((n,i)=>{
+    const pct = Math.round(d.proba[i]*100);
+    document.getElementById(`prob-${n}`).style.width = pct+'%';
+    document.getElementById(`prob-${n}-val`).textContent = pct+'%';
+  });
+
+  // Update chart color
+  chart.data.datasets[0].borderColor = COLORS[lbl];
+  chart.data.datasets[0].backgroundColor = COLORS[lbl]+'20';
+});
+
+socket.on('seismic_alert', alert=>{
+  // Show banner
+  const banner = document.getElementById('alert-banner');
+  banner.style.display = 'block';
+  setTimeout(()=>banner.style.display='none', 5000);
+
+  // Add to history
+  addAlert(alert);
+
+  // Flash title
+  let orig = document.title, count = 0;
+  const iv = setInterval(()=>{
+    document.title = count++%2===0 ? '🚨 EARTHQUAKE DETECTED!' : orig;
+    if(count>10){clearInterval(iv);document.title=orig;}
+  },500);
+});
+
+function addAlert(alert){
+  const list = document.getElementById('alert-list');
+  const empty = list.querySelector('.empty-state');
+  if(empty) empty.remove();
+  const div = document.createElement('div');
+  div.className = 'alert-item';
+  div.innerHTML = `<span style="font-size:1.1rem">🚨</span><span style="flex:1">${alert.message}</span><span class="alert-time">${alert.time}</span>`;
+  list.prepend(div);
+}
+
+// ── SMS Config ────────────────────────────────────────────────────────────────
+function saveConfig(){
+  fetch('/api/sms-config',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({
+      number:     document.getElementById('sms-number').value,
+      enabled:    document.getElementById('sms-toggle').checked,
+      twilio_sid: document.getElementById('twilio-sid').value,
+      twilio_token:document.getElementById('twilio-token').value,
+      twilio_from:document.getElementById('twilio-from').value,
+    })
+  }).then(r=>r.json()).then(d=>{
+    setStatus('✅ Configuration saved!','var(--quiet)');
+  });
+}
+
+function toggleSms(){
+  fetch('/api/sms-config',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({enabled:document.getElementById('sms-toggle').checked})
+  });
+}
+
+function testSms(){
+  const n = document.getElementById('sms-number').value;
+  if(!n){setStatus('⚠️ Enter phone number first','var(--seismic)');return;}
+  setStatus('Sending test SMS...','var(--muted)');
+  fetch('/api/test-sms',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({number:n})
+  }).then(r=>r.json()).then(d=>{
+    setStatus(d.status==='ok'?'✅ Test SMS sent!':'❌ SMS failed — check Twilio config',
+      d.status==='ok'?'var(--quiet)':'var(--seismic)');
+  });
+}
+
+function clearHistory(){
+  fetch('/api/clear-history',{method:'POST'});
+  document.getElementById('alert-list').innerHTML='<div class="empty-state">No alerts yet. System is monitoring...</div>';
+}
+
+function setStatus(msg,color){
+  const el=document.getElementById('sms-status');
+  el.textContent=msg;
+  el.style.color=color;
+  setTimeout(()=>el.textContent='',4000);
+}
+
+// Load saved config on page load
+fetch('/api/status').then(r=>r.json()).then(d=>{
+  document.getElementById('sms-number').value = d.sms_number||'';
+  document.getElementById('sms-toggle').checked = d.sms_enabled;
+  d.alert_history.forEach(addAlert);
+});
+</script>
+</body>
+</html>
